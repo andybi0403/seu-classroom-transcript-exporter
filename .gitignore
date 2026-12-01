@@ -25,3 +25,4 @@ seu_voice_raw.json
 *.opus
 *.wav
 *.webm
+*.dpapi

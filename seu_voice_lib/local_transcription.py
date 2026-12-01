@@ -91,6 +91,10 @@ def available() -> bool:
     return RUNTIME.is_file() and all((MODEL / name).is_file() for name in MODEL_FILES)
 
 
+def audio_available() -> bool:
+    return RUNTIME.is_file() and (RUNTIME.parent.parent / "Lib" / "site-packages" / "av" / "__init__.py").is_file()
+
+
 def transcribe_files(files: list[Path]) -> Iterator[dict[str, Any]]:
     return transcribe_sources((index, {"path": str(path)}) for index, path in enumerate(files))
 
@@ -189,26 +193,42 @@ def extract_replay_audio(url: str, destination: Path) -> None:
         "reconnect_delay_max": "2",
     }
     with av.open(url, timeout=(15, 30), options=options) as source:
-        if not source.streams.audio:
-            raise ValueError("该回放线路没有音轨。")
-        track = source.streams.audio[0]
-        expected = float(track.duration * track.time_base) if track.duration and track.time_base else 0
-        sample_count = 0
-        with av.open(str(destination), mode="w", format="wav") as output:
-            audio = output.add_stream("pcm_s16le", rate=16000)
-            audio.layout = "mono"
-            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
-            for frame in source.decode(audio=0):
-                frame.pts = None
-                for converted in resampler.resample(frame):
-                    sample_count += converted.samples
-                    output.mux(audio.encode(converted))
-            for converted in resampler.resample(None):
+        write_pcm_audio(source, destination)
+
+
+def write_pcm_audio(source: Any, destination: Path) -> None:
+    import av
+
+    if not source.streams.audio:
+        raise ValueError("音视频文件没有音轨。")
+    track = source.streams.audio[0]
+    expected = float(track.duration * track.time_base) if track.duration and track.time_base else 0
+    sample_count = 0
+    with av.open(str(destination), mode="w", format="wav") as output:
+        audio = output.add_stream("pcm_s16le", rate=16000)
+        audio.layout = "mono"
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        for frame in source.decode(audio=0):
+            frame.pts = None
+            for converted in resampler.resample(frame):
                 sample_count += converted.samples
                 output.mux(audio.encode(converted))
-            output.mux(audio.encode())
-        if not sample_count or expected - sample_count / 16000 > max(5, expected * 0.02):
-            raise ValueError("回放音轨为空或下载不完整。")
+        for converted in resampler.resample(None):
+            sample_count += converted.samples
+            output.mux(audio.encode(converted))
+        output.mux(audio.encode())
+    if not sample_count or expected - sample_count / 16000 > max(5, expected * 0.02):
+        raise ValueError("音轨为空或音频不完整。")
+
+
+def normalize_audio(path: Path, destination: Path) -> None:
+    command = [str(RUNTIME), "-B", "-X", "utf8", "-m", __name__, "--normalize"]
+    process = subprocess.run(
+        command, cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW, encoding="utf-8", capture_output=True,
+        input=json.dumps({"path": str(path), "destination": str(destination)}, ensure_ascii=False),
+    )
+    if process.returncode:
+        raise RuntimeError("本地音频解码失败。")
 
 
 def extract_first_audio(urls: list[str], destination: Path) -> list[str] | None:
@@ -318,5 +338,11 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--extract"]:
         task = json.load(sys.stdin)
         print(json.dumps(extract_first_audio(task["urls"], Path(task["path"]))))
+    elif sys.argv[1:] == ["--normalize"]:
+        import av
+
+        task = json.load(sys.stdin)
+        with Path(task["path"]).open("rb") as media, av.open(media, mode="r") as source:
+            write_pcm_audio(source, Path(task["destination"]))
     else:
-        raise SystemExit("Specify --prepare, --worker or --extract.")
+        raise SystemExit("Specify --prepare, --worker, --extract or --normalize.")

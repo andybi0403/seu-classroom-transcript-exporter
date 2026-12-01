@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .fetch_seu_voice_from_chrome import first, format_datetime_value
 from .simplified_chinese import simplified
@@ -227,9 +228,13 @@ def save_week_doc(
             ("课次ID", course_id),
             ("本地音视频", clean_text(session.get("localMediaName"))),
         ]
-        body_parts.append(docx_table([(k, v) for k, v in meta if v]))
+        rows = [(k, v) for k, v in meta if v]
+        if rows:
+            body_parts.append(docx_table(rows))
 
-        heading = "本地语音转写" if session.get("captionSource") == "faster-whisper" else "语音原话"
+        heading = {"faster-whisper": "本地语音转写", "dashscope": "百炼语音转写"}.get(
+            session.get("captionSource"), "语音原话",
+        )
         body_parts.append(docx_paragraph(heading, bold=True, size=24, before=160, after=80))
         add_transcript(body_parts, lines)
 
@@ -237,7 +242,14 @@ def save_week_doc(
             body_parts.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
 
     output = output_dir / f"第{week_number:02d}周_课堂语音原话.docx"
-    write_docx(output, body_parts)
+    pending = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
+    try:
+        write_docx(pending, body_parts)
+        pending.replace(output)
+    except PermissionError as exc:
+        raise PermissionError(f"无法保存 {output.name}。如果文件已在 Word 中打开，请关闭后重试。") from exc
+    finally:
+        pending.unlink(missing_ok=True)
     return output
 
 
